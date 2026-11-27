@@ -146,3 +146,12 @@ test('rejects unknown macros', () => {
 test('normalizes rather than trims hostile whitespace', () => {
   assert.throws(() => normalizeCron('0 0 * * *\u0020'), (error) => error.code === 'CRONCAGE_WHITESPACE');
 });
+
+test('rejects valid astral characters as non-ASCII input', () => {
+  assertCronError('CRONCAGE_INVALID_INPUT', () => parseCron('0 0 * J\uD83D\uDE00N *'));
+});
+
+test('expression cap counts UTF-8 bytes rather than UTF-16 units', () => {
+  const expression = '0 0 * * *\uD83D\uDE00';
+  assertCronError('CRONCAGE_INPUT_TOO_LONG', () => parseCron(expression, { maxExpressionLength: 12 }));
+});

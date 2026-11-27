@@ -169,3 +169,33 @@ test('parse input and output remain independent frozen objects', () => {
   assert.equal(Object.isFrozen(runs), true);
   assert.notEqual(parsed.normalized, runs[0]);
 });
+
+test('spring gap skips only the nonexistent time and keeps later fires that day', () => {
+  assert.deepEqual(nextRuns('30 2,3 * * *', 4, '2027-03-13T00:00:00Z', { timezone: 'America/New_York' }), [
+    '2027-03-13T07:30:00.000Z',
+    '2027-03-13T08:30:00.000Z',
+    '2027-03-14T07:30:00.000Z',
+    '2027-03-15T06:30:00.000Z'
+  ]);
+});
+
+test('positive-offset ambiguous local time uses the first UTC occurrence', () => {
+  assert.equal(nextRuns('30 2 * * *', 2, '2027-10-30T00:00:00Z', { timezone: 'Europe/Berlin' })[1], '2027-10-31T00:30:00.000Z');
+  assert.equal(nextRuns('30 1 * * *', 2, '2027-10-30T00:00:00Z', { timezone: 'Europe/London' })[1], '2027-10-31T00:30:00.000Z');
+});
+
+test('fall repeated hour is collapsed to first occurrences without losing later hours', () => {
+  assert.deepEqual(nextRuns('* * * * *', 4, '2027-11-07T05:58:00Z', { timezone: 'America/New_York' }), [
+    '2027-11-07T05:59:00.000Z',
+    '2027-11-07T07:00:00.000Z',
+    '2027-11-07T07:01:00.000Z',
+    '2027-11-07T07:02:00.000Z'
+  ]);
+});
+
+test('horizon bounds the complete nextRuns window rather than resetting per run', () => {
+  assert.deepEqual(nextRuns('0 0 1 1 *', 5, '2027-01-01T00:00:00Z', { horizonYears: 1 }), [
+    '2028-01-01T00:00:00.000Z'
+  ]);
+  assert.equal(nextRuns('0 0 1 * *', 20, '2027-01-01T00:00:00Z', { horizonYears: 1 }).length <= 12, true);
+});

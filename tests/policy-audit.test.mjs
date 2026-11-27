@@ -300,3 +300,13 @@ test('terminal neutralization removes escape and bidi control effects', () => {
   assert.equal(output.includes('\n'), false);
   assert.equal(output.includes('\u2028'), false);
 });
+
+test('DST advisory detects a midnight transition zone', () => {
+  const report = auditCron('0 0 * * *', { timezone: 'America/Santiago', from: '2027-01-01T00:00:00Z' });
+  assert.equal(report.findings.some((finding) => finding.code === 'CRONCAGE_DST_TRANSITION'), true);
+});
+
+test('DST advisory is not emitted for hours outside transition windows', () => {
+  const report = auditCron('30 4 * * *', { timezone: 'America/New_York', from: '2027-01-01T00:00:00Z' });
+  assert.equal(report.findings.some((finding) => finding.code === 'CRONCAGE_DST_TRANSITION'), false);
+});

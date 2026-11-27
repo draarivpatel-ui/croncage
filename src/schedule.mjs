@@ -298,30 +298,28 @@ function offsetMinutesAt(timestamp, timeZone) {
   return Math.round((wallAsUtc - floored) / 60000);
 }
 
-function zonedWallToUtc(year, month, day, hour, minute, second, timeZone) {
-  if (timeZone === 'UTC') return Date.UTC(year, month - 1, day, hour, minute, second);
+function zonedWallToUtcCandidates(year, month, day, hour, minute, second, timeZone) {
+  if (timeZone === 'UTC') return [Date.UTC(year, month - 1, day, hour, minute, second)];
   const wallAsUtc = Date.UTC(year, month - 1, day, hour, minute, second);
-  let guess = wallAsUtc;
-  for (let iteration = 0; iteration < 6; iteration += 1) {
-    const offset = offsetMinutesAt(guess, timeZone);
-    const candidate = wallAsUtc - offset * 60000;
-    if (sameWallParts(partsInZone(candidate, timeZone), year, month, day, hour, minute, second)) return candidate;
-    if (candidate === guess) break;
-    guess = candidate;
+  if (!Number.isFinite(wallAsUtc)) return [];
+  const offsets = new Set();
+  for (const deltaHours of [-36, -18, 0, 18, 36]) {
+    const offset = offsetMinutesAt(wallAsUtc + deltaHours * 3600000, timeZone);
+    if (Number.isFinite(offset)) offsets.add(offset);
   }
-  return null;
-}
-
-function firstTimeAtOrAfter(hours, minutes, seconds, minimumSecondOfDay) {
-  for (const hour of hours) {
-    for (const minute of minutes) {
-      for (const second of seconds) {
-        const value = hour * 3600 + minute * 60 + second;
-        if (value >= minimumSecondOfDay) return value;
-      }
+  const candidates = new Set();
+  for (const offset of offsets) {
+    const candidate = wallAsUtc - offset * 60000;
+    if (Number.isFinite(candidate) && sameWallParts(partsInZone(candidate, timeZone), year, month, day, hour, minute, second)) {
+      candidates.add(candidate);
     }
   }
-  return null;
+  return Array.from(candidates).sort((left, right) => left - right);
+}
+
+function zonedWallToUtc(year, month, day, hour, minute, second, timeZone) {
+  const candidates = zonedWallToUtcCandidates(year, month, day, hour, minute, second, timeZone);
+  return candidates.length === 0 ? null : candidates[0];
 }
 
 export function coerceFromDate(value) {
@@ -337,18 +335,22 @@ export function coerceFromDate(value) {
   return milliseconds;
 }
 
-function nextRunOnce(parsed, thresholdMs, timeZone, policy) {
+function horizonWindow(thresholdMs, timeZone, policy) {
   const start = partsInZone(thresholdMs, timeZone);
   const endYear = start.year + policy.horizonYears;
   const cutoffDay = Math.min(start.day, daysInMonth(endYear, start.month));
-  const cutoffMs = zonedWallToUtc(endYear, start.month, cutoffDay, start.hour, start.minute, start.second, timeZone) ||
-    Date.UTC(endYear, start.month - 1, cutoffDay, start.hour, start.minute, start.second);
-  const startSecondOfDay = start.hour * 3600 + start.minute * 60 + start.second;
-  const hours = parsed.fields.hour.values;
-  const minutes = parsed.fields.minute.values;
-  const seconds = parsed.hasSeconds ? parsed.fields.second.values : [0];
+  const zonedCutoff = zonedWallToUtc(endYear, start.month, cutoffDay, start.hour, start.minute, start.second, timeZone);
+  const cutoffMs = zonedCutoff === null
+    ? Date.UTC(endYear, start.month - 1, cutoffDay, start.hour, start.minute, start.second)
+    : zonedCutoff;
+  return { endYear, cutoffMs };
+}
 
-  for (let year = start.year; year <= endYear; year += 1) {
+function nextRunOnce(parsed, times, thresholdMs, timeZone, horizon) {
+  const start = partsInZone(thresholdMs, timeZone);
+  const startSecondOfDay = start.hour * 3600 + start.minute * 60 + start.second;
+
+  for (let year = start.year; year <= horizon.endYear; year += 1) {
     for (const month of parsed.fields.month.values) {
       if (year === start.year && month < start.month) continue;
       const dimension = daysInMonth(year, month);
@@ -357,15 +359,16 @@ function nextRunOnce(parsed, thresholdMs, timeZone, policy) {
         if (!cronDateMatches(parsed, year, month, day)) continue;
         const sameStartDate = year === start.year && month === start.month && day === start.day;
         const minimumSecondOfDay = sameStartDate ? startSecondOfDay : 0;
-        const secondOfDay = firstTimeAtOrAfter(hours, minutes, seconds, minimumSecondOfDay);
-        if (secondOfDay === null) continue;
-        const hour = Math.floor(secondOfDay / 3600);
-        const minute = Math.floor((secondOfDay % 3600) / 60);
-        const second = secondOfDay % 60;
-        const timestamp = zonedWallToUtc(year, month, day, hour, minute, second, timeZone);
-        if (timestamp === null) continue;
-        if (timestamp >= cutoffMs) return null;
-        if (timestamp >= thresholdMs) return timestamp;
+        for (const secondOfDay of times) {
+          if (secondOfDay < minimumSecondOfDay) continue;
+          const hour = Math.floor(secondOfDay / 3600);
+          const minute = Math.floor((secondOfDay % 3600) / 60);
+          const second = secondOfDay % 60;
+          const timestamp = zonedWallToUtc(year, month, day, hour, minute, second, timeZone);
+          if (timestamp === null) continue;
+          if (timestamp >= horizon.cutoffMs) return null;
+          if (timestamp >= thresholdMs) return timestamp;
+        }
       }
     }
   }
@@ -387,9 +390,11 @@ export function nextRuns(expression, count, fromDate, options) {
   if (!timeZone) throwCronCage(CODE.INVALID_TIMEZONE, 'timezone must be a valid IANA time zone name');
   const fromMs = coerceFromDate(fromDate);
   let threshold = Math.floor(fromMs / 1000) * 1000 + 1000;
+  const horizon = horizonWindow(threshold, timeZone, policy);
+  const times = timeOfDayValues(parsed);
   const output = [];
   while (output.length < count) {
-    const timestamp = nextRunOnce(parsed, threshold, timeZone, policy);
+    const timestamp = nextRunOnce(parsed, times, threshold, timeZone, horizon);
     if (timestamp === null) break;
     output.push(new Date(timestamp).toISOString());
     threshold = timestamp + 1000;
@@ -397,23 +402,44 @@ export function nextRuns(expression, count, fromDate, options) {
   return deepFreeze(output);
 }
 
+function addTouchedWallHours(output, startWallMs, endWallMs) {
+  if (!(endWallMs > startWallMs)) return;
+  let cursor = Math.floor(startWallMs / 3600000) * 3600000;
+  while (cursor < endWallMs) {
+    output.add(new Date(cursor).getUTCHours());
+    cursor += 3600000;
+  }
+}
+
 export function dstHazardApplies(parsed, timeZone, fromMs, horizonYears) {
   const canonical = canonicalTimeZone(timeZone);
   if (!canonical || canonical === 'UTC') return false;
   const end = fromMs + horizonYears * 365 * DAY_MS + 2 * DAY_MS;
-  let previous = offsetMinutesAt(fromMs, canonical);
-  let transitions = false;
+  const affectedHours = new Set();
+  let previousOffset = offsetMinutesAt(fromMs, canonical);
+  let previousTimestamp = fromMs;
   for (let timestamp = fromMs + 7 * DAY_MS; timestamp < end; timestamp += 7 * DAY_MS) {
-    const current = offsetMinutesAt(timestamp, canonical);
-    if (current !== previous) {
-      transitions = true;
-      break;
+    const currentOffset = offsetMinutesAt(timestamp, canonical);
+    if (currentOffset !== previousOffset) {
+      let low = previousTimestamp;
+      let high = timestamp;
+      while (high - low > 60000) {
+        const middle = low + Math.floor((high - low) / 2);
+        if (offsetMinutesAt(middle, canonical) === previousOffset) low = middle;
+        else high = middle;
+      }
+      const before = offsetMinutesAt(high - 60000, canonical);
+      const after = offsetMinutesAt(high + 60000, canonical);
+      const firstWall = high + before * 60000;
+      const secondWall = high + after * 60000;
+      addTouchedWallHours(affectedHours, Math.min(firstWall, secondWall), Math.max(firstWall, secondWall));
     }
-    previous = current;
+    previousOffset = currentOffset;
+    previousTimestamp = timestamp;
   }
-  if (!transitions) return false;
+  if (affectedHours.size === 0) return false;
   for (const hour of parsed.fields.hour.values) {
-    if (hour >= 1 && hour <= 3) return true;
+    if (affectedHours.has(hour)) return true;
   }
   return false;
 }

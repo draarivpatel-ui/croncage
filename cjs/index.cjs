@@ -241,6 +241,32 @@ function neutralizeTerminal(value) {
   return output;
 }
 
+function utf8ByteLength(text) {
+  const input = String(text);
+  let bytes = 0;
+  for (let index = 0; index < input.length; index += 1) {
+    const code = input.charCodeAt(index);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xD800 && code <= 0xDBFF) {
+      const next = input.charCodeAt(index + 1);
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else if (code >= 0xDC00 && code <= 0xDFFF) {
+      bytes += 3;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 function isValidTimeZone(timeZone) {
   if (typeof timeZone !== 'string' || timeZone.length === 0 || timeZone.length > 64) return false;
   if (!/^[A-Za-z0-9][A-Za-z0-9_+\-/]*$/.test(timeZone)) return false;
@@ -282,6 +308,7 @@ __exports["makeFinding"] = makeFinding;
 __exports["pushFinding"] = pushFinding;
 __exports["summarizeFindings"] = summarizeFindings;
 __exports["neutralizeTerminal"] = neutralizeTerminal;
+__exports["utf8ByteLength"] = utf8ByteLength;
 __exports["isValidTimeZone"] = isValidTimeZone;
 __exports["canonicalTimeZone"] = canonicalTimeZone;
 __exports["fnv1a32"] = fnv1a32;
@@ -488,7 +515,7 @@ return __exports;
 const __croncageModule3 = (() => {
 const { CODE, throwCronCage } = __croncageModule0;
 const { resolvePolicy } = __croncageModule2;
-const { deepFreeze } = __croncageModule1;
+const { deepFreeze, utf8ByteLength } = __croncageModule1;
 const MONTH_NAMES = Object.freeze({
   JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6,
   JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12
@@ -549,9 +576,10 @@ function scanInput(input, policy) {
     parseError(CODE.INVALID_INPUT, 'cron expression must be a string', undefined, undefined, { actualType: typeof input });
   }
   if (input.length === 0) parseError(CODE.INVALID_INPUT, 'cron expression must not be empty');
-  if (input.length > policy.maxExpressionLength) {
-    parseError(CODE.INPUT_TOO_LONG, 'cron expression length exceeds the policy cap', undefined, undefined, {
-      length: input.length,
+  const inputBytes = utf8ByteLength(input);
+  if (inputBytes > policy.maxExpressionLength) {
+    parseError(CODE.INPUT_TOO_LONG, 'cron expression UTF-8 byte length exceeds the policy cap', undefined, undefined, {
+      length: inputBytes,
       maximum: policy.maxExpressionLength
     });
   }
@@ -560,9 +588,10 @@ function scanInput(input, policy) {
     const code = input.charCodeAt(index);
     if (code >= 0xD800 && code <= 0xDBFF) {
       const next = input.charCodeAt(index + 1);
-      if (!(next >= 0xDC00 && next <= 0xDFFF)) parseError(CODE.UNPAIRED_SURROGATE, 'cron expression contains an unpaired surrogate', undefined, index);
-      index += 1;
-      continue;
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        parseError(CODE.INVALID_INPUT, 'cron expression must use ASCII syntax', undefined, index);
+      }
+      parseError(CODE.UNPAIRED_SURROGATE, 'cron expression contains an unpaired surrogate', undefined, index);
     }
     if (code >= 0xDC00 && code <= 0xDFFF) parseError(CODE.UNPAIRED_SURROGATE, 'cron expression contains an unpaired surrogate', undefined, index);
     if (code === 10 || code === 13) parseError(CODE.INJECTION_CHARACTER, 'cron expression contains a newline or carriage return', undefined, index);
@@ -623,44 +652,58 @@ function unsignedInteger(text, field, offset) {
   return value;
 }
 
-function parseAtom(text, spec, offset) {
+function dayOfWeekRawToValue(raw, quartzNumbering) {
+  return quartzNumbering ? raw - 1 : (raw === 7 ? 0 : raw);
+}
+
+function dayOfWeekValueToRaw(value, quartzNumbering) {
+  return quartzNumbering ? value + 1 : value;
+}
+
+function parseAtom(text, spec, offset, quartzNumbering) {
   if (isDigitsOnly(text)) {
     const raw = unsignedInteger(text, spec.name, offset);
+    const quartzDayOfWeek = spec.name === 'dayOfWeek' && quartzNumbering === true;
+    const minimumAccepted = quartzDayOfWeek ? 1 : spec.min;
     const maximumAccepted = spec.name === 'dayOfWeek' ? 7 : spec.max;
-    if (raw < spec.min || raw > maximumAccepted) {
+    if (raw < minimumAccepted || raw > maximumAccepted) {
       parseError(CODE.VALUE_OUT_OF_RANGE, spec.name + ' value is outside its valid range', spec.name, offset, {
         value: raw,
-        minimum: spec.min,
+        minimum: minimumAccepted,
         maximum: maximumAccepted
       });
     }
-    const value = spec.name === 'dayOfWeek' && raw === 7 ? 0 : raw;
-    return { raw, value, canonical: String(value) };
+    const value = spec.name === 'dayOfWeek' ? dayOfWeekRawToValue(raw, quartzDayOfWeek) : raw;
+    const canonical = spec.name === 'dayOfWeek' ? String(dayOfWeekValueToRaw(value, quartzDayOfWeek)) : String(value);
+    return { raw, value, canonical };
   }
   if (spec.names) {
     const upper = text.toUpperCase();
     if (Object.prototype.hasOwnProperty.call(spec.names, upper)) {
       const value = spec.names[upper];
-      return { raw: value, value, canonical: String(value) };
+      const quartzDayOfWeek = spec.name === 'dayOfWeek' && quartzNumbering === true;
+      const raw = spec.name === 'dayOfWeek' ? dayOfWeekValueToRaw(value, quartzDayOfWeek) : value;
+      return { raw, value, canonical: String(raw) };
     }
   }
   parseError(CODE.INVALID_NUMBER, 'invalid ' + spec.name + ' value', spec.name, offset, { value: text });
 }
 
-function rangeValues(startRaw, endRaw, spec, wrap) {
+function rangeValues(startRaw, endRaw, spec, wrap, quartzNumbering) {
   const values = [];
+  const mapValue = (raw) => (
+    spec.name === 'dayOfWeek' ? dayOfWeekRawToValue(raw, quartzNumbering === true) : raw
+  );
   if (!wrap) {
-    for (let value = startRaw; value <= endRaw; value += 1) {
-      values.push(spec.name === 'dayOfWeek' && value === 7 ? 0 : value);
-    }
+    for (let value = startRaw; value <= endRaw; value += 1) values.push(mapValue(value));
     return values;
   }
   const cycleMaximum = spec.name === 'dayOfWeek' ? 7 : spec.max;
-  for (let value = startRaw; value <= cycleMaximum; value += 1) {
-    values.push(spec.name === 'dayOfWeek' && value === 7 ? 0 : value);
-  }
-  const continuationStart = spec.name === 'dayOfWeek' ? spec.min + 1 : spec.min;
-  for (let value = continuationStart; value <= endRaw; value += 1) values.push(value);
+  for (let value = startRaw; value <= cycleMaximum; value += 1) values.push(mapValue(value));
+  const continuationStart = spec.name === 'dayOfWeek'
+    ? (quartzNumbering === true ? 1 : spec.min + 1)
+    : spec.min;
+  for (let value = continuationStart; value <= endRaw; value += 1) values.push(mapValue(value));
   return values;
 }
 
@@ -677,7 +720,11 @@ function containsQuartzMarker(item) {
   return upper === 'L' || upper === 'LW' || upper.endsWith('W') || (upper.endsWith('L') && upper.length > 1);
 }
 
-function parseQuartzSpecial(item, spec, policy, offset) {
+function tokenHasQuartzMarker(token) {
+  return token.split(',').some((item) => containsQuartzMarker(item));
+}
+
+function parseQuartzSpecial(item, spec, policy, offset, quartzNumbering) {
   if ((spec.name !== 'dayOfMonth' && spec.name !== 'dayOfWeek') || !containsQuartzMarker(item)) return null;
   if (!policy.allowQuartz) {
     parseError(CODE.QUARTZ_MODIFIER_DISABLED, 'Quartz cron modifiers are disabled by policy', spec.name, offset, { value: item });
@@ -701,27 +748,27 @@ function parseQuartzSpecial(item, spec, policy, offset) {
   }
 
   if (upper === 'L') {
-    return { kind: 'values', values: [6], any: false, unspecified: false, canonical: '6', quartz: 'dowL' };
+    return { kind: 'values', values: [6], any: false, unspecified: false, canonical: '7', quartz: 'dowL' };
   }
   const hashIndex = upper.indexOf('#');
   if (hashIndex !== -1) {
     if (upper.indexOf('#', hashIndex + 1) !== -1) parseError(CODE.QUARTZ_MODIFIER_INVALID, 'duplicate nth-weekday marker', spec.name, offset, { value: item });
     const left = upper.slice(0, hashIndex);
     const right = upper.slice(hashIndex + 1);
-    const atom = parseAtom(left, spec, offset);
+    const atom = parseAtom(left, spec, offset, quartzNumbering);
     if (!isDigitsOnly(right)) parseError(CODE.QUARTZ_MODIFIER_INVALID, 'nth-weekday ordinal must be numeric', spec.name, offset, { value: item });
     const nth = unsignedInteger(right, spec.name, offset + hashIndex + 1);
     if (nth < 1 || nth > 5) parseError(CODE.VALUE_OUT_OF_RANGE, 'nth-weekday ordinal must be 1 through 5', spec.name, offset, { value: nth });
     return { kind: 'nthWeekdayOfMonth', weekday: atom.value, nth, values: [], any: false, unspecified: false, canonical: atom.canonical + '#' + nth, quartz: '#' };
   }
   if (upper.endsWith('L') && upper.length > 1) {
-    const atom = parseAtom(upper.slice(0, -1), spec, offset);
+    const atom = parseAtom(upper.slice(0, -1), spec, offset, quartzNumbering);
     return { kind: 'lastWeekdayOfWeek', weekday: atom.value, values: [], any: false, unspecified: false, canonical: atom.canonical + 'L', quartz: 'weekdayL' };
   }
   parseError(CODE.QUARTZ_MODIFIER_INVALID, 'invalid Quartz day-of-week modifier', spec.name, offset, { value: item });
 }
 
-function parseNormalItem(item, spec, policy, offset) {
+function parseNormalItem(item, spec, policy, offset, quartzNumbering) {
   let base = item;
   let step = null;
   let canonicalStep = '';
@@ -752,8 +799,8 @@ function parseNormalItem(item, spec, policy, offset) {
       if (base.indexOf('-', hyphenIndex + 1) !== -1 || hyphenIndex === 0 || hyphenIndex === base.length - 1) {
         parseError(CODE.INVALID_RANGE, 'cron range must have exactly two endpoints', spec.name, offset, { value: item });
       }
-      const left = parseAtom(base.slice(0, hyphenIndex), spec, offset);
-      const right = parseAtom(base.slice(hyphenIndex + 1), spec, offset + hyphenIndex + 1);
+      const left = parseAtom(base.slice(0, hyphenIndex), spec, offset, quartzNumbering);
+      const right = parseAtom(base.slice(hyphenIndex + 1), spec, offset + hyphenIndex + 1, quartzNumbering);
       const wrap = left.raw > right.raw;
       if (wrap && !policy.allowWraparoundRanges) {
         parseError(CODE.REVERSE_RANGE, 'reverse or wraparound cron ranges are disabled by policy', spec.name, offset, {
@@ -761,7 +808,7 @@ function parseNormalItem(item, spec, policy, offset) {
           end: right.raw
         });
       }
-      const rawValues = rangeValues(left.raw, right.raw, spec, wrap);
+      const rawValues = rangeValues(left.raw, right.raw, spec, wrap, quartzNumbering);
       const width = rawValues.length;
       if (step !== null && step > width) parseError(CODE.STEP_OUT_OF_RANGE, 'cron step exceeds the selected range width', spec.name, offset, { step, maximum: width });
       values = applyStep(rawValues, step);
@@ -769,7 +816,7 @@ function parseNormalItem(item, spec, policy, offset) {
       canonicalBase = left.canonical + '-' + canonicalRight + canonicalStep;
     } else {
       if (step !== null) parseError(CODE.INVALID_STEP, 'a step requires a wildcard or range base', spec.name, offset, { value: item });
-      const atom = parseAtom(base, spec, offset);
+      const atom = parseAtom(base, spec, offset, quartzNumbering);
       values = [atom.value];
       canonicalBase = atom.canonical;
     }
@@ -777,11 +824,12 @@ function parseNormalItem(item, spec, policy, offset) {
   return { values, canonical: canonicalBase };
 }
 
-function parseField(token, spec, policy, offset) {
+function parseField(token, spec, policy, offset, quartzNumbering) {
   if (token.length === 0) parseError(CODE.EMPTY_FIELD, spec.name + ' field must not be empty', spec.name, offset);
-  if (token.length > policy.maxFieldLength) {
-    parseError(CODE.FIELD_TOO_LONG, spec.name + ' field length exceeds the policy cap', spec.name, offset, {
-      length: token.length,
+  const tokenBytes = utf8ByteLength(token);
+  if (tokenBytes > policy.maxFieldLength) {
+    parseError(CODE.FIELD_TOO_LONG, spec.name + ' field UTF-8 byte length exceeds the policy cap', spec.name, offset, {
+      length: tokenBytes,
       maximum: policy.maxFieldLength
     });
   }
@@ -794,7 +842,7 @@ function parseField(token, spec, policy, offset) {
   }
 
   let special = null;
-  if (items.length === 1) special = parseQuartzSpecial(items[0], spec, policy, offset);
+  if (items.length === 1) special = parseQuartzSpecial(items[0], spec, policy, offset, quartzNumbering);
   else {
     for (const item of items) {
       if (containsQuartzMarker(item) && (spec.name === 'dayOfMonth' || spec.name === 'dayOfWeek')) {
@@ -809,7 +857,7 @@ function parseField(token, spec, policy, offset) {
   const seen = new Set();
   const canonicalEntries = [];
   for (const item of items) {
-    const parsed = parseNormalItem(item, spec, policy, offset);
+    const parsed = parseNormalItem(item, spec, policy, offset, quartzNumbering);
     canonicalEntries.push({ canonical: parsed.canonical, first: Math.min(...parsed.values) });
     for (const value of parsed.values) {
       if (seen.has(value)) {
@@ -840,12 +888,15 @@ function parseFields(tokens, hasSeconds, policy, macro) {
   const fields = {};
   const canonicalTokens = [];
   const quartzModifiers = [];
+  const dayOfMonthIndex = hasSeconds ? 3 : 2;
+  const dayOfWeekIndex = hasSeconds ? 5 : 4;
+  const quartzNumbering = tokenHasQuartzMarker(tokens[dayOfMonthIndex]) || tokenHasQuartzMarker(tokens[dayOfWeekIndex]);
   let searchFrom = 0;
   for (let index = 0; index < names.length; index += 1) {
     const spec = FIELD_SPECS[names[index]];
     const token = tokens[index];
     const offset = macro ? 0 : searchFrom;
-    const parsed = parseField(token, spec, policy, offset);
+    const parsed = parseField(token, spec, policy, offset, spec.name === 'dayOfWeek' && quartzNumbering);
     fields[spec.name] = parsed;
     canonicalTokens.push(parsed.canonical);
     if (parsed.quartz !== null && parsed.quartz !== undefined && parsed.quartz !== 'question') quartzModifiers.push(parsed.quartz);
@@ -1269,30 +1320,28 @@ function offsetMinutesAt(timestamp, timeZone) {
   return Math.round((wallAsUtc - floored) / 60000);
 }
 
-function zonedWallToUtc(year, month, day, hour, minute, second, timeZone) {
-  if (timeZone === 'UTC') return Date.UTC(year, month - 1, day, hour, minute, second);
+function zonedWallToUtcCandidates(year, month, day, hour, minute, second, timeZone) {
+  if (timeZone === 'UTC') return [Date.UTC(year, month - 1, day, hour, minute, second)];
   const wallAsUtc = Date.UTC(year, month - 1, day, hour, minute, second);
-  let guess = wallAsUtc;
-  for (let iteration = 0; iteration < 6; iteration += 1) {
-    const offset = offsetMinutesAt(guess, timeZone);
-    const candidate = wallAsUtc - offset * 60000;
-    if (sameWallParts(partsInZone(candidate, timeZone), year, month, day, hour, minute, second)) return candidate;
-    if (candidate === guess) break;
-    guess = candidate;
+  if (!Number.isFinite(wallAsUtc)) return [];
+  const offsets = new Set();
+  for (const deltaHours of [-36, -18, 0, 18, 36]) {
+    const offset = offsetMinutesAt(wallAsUtc + deltaHours * 3600000, timeZone);
+    if (Number.isFinite(offset)) offsets.add(offset);
   }
-  return null;
-}
-
-function firstTimeAtOrAfter(hours, minutes, seconds, minimumSecondOfDay) {
-  for (const hour of hours) {
-    for (const minute of minutes) {
-      for (const second of seconds) {
-        const value = hour * 3600 + minute * 60 + second;
-        if (value >= minimumSecondOfDay) return value;
-      }
+  const candidates = new Set();
+  for (const offset of offsets) {
+    const candidate = wallAsUtc - offset * 60000;
+    if (Number.isFinite(candidate) && sameWallParts(partsInZone(candidate, timeZone), year, month, day, hour, minute, second)) {
+      candidates.add(candidate);
     }
   }
-  return null;
+  return Array.from(candidates).sort((left, right) => left - right);
+}
+
+function zonedWallToUtc(year, month, day, hour, minute, second, timeZone) {
+  const candidates = zonedWallToUtcCandidates(year, month, day, hour, minute, second, timeZone);
+  return candidates.length === 0 ? null : candidates[0];
 }
 
 function coerceFromDate(value) {
@@ -1308,18 +1357,22 @@ function coerceFromDate(value) {
   return milliseconds;
 }
 
-function nextRunOnce(parsed, thresholdMs, timeZone, policy) {
+function horizonWindow(thresholdMs, timeZone, policy) {
   const start = partsInZone(thresholdMs, timeZone);
   const endYear = start.year + policy.horizonYears;
   const cutoffDay = Math.min(start.day, daysInMonth(endYear, start.month));
-  const cutoffMs = zonedWallToUtc(endYear, start.month, cutoffDay, start.hour, start.minute, start.second, timeZone) ||
-    Date.UTC(endYear, start.month - 1, cutoffDay, start.hour, start.minute, start.second);
-  const startSecondOfDay = start.hour * 3600 + start.minute * 60 + start.second;
-  const hours = parsed.fields.hour.values;
-  const minutes = parsed.fields.minute.values;
-  const seconds = parsed.hasSeconds ? parsed.fields.second.values : [0];
+  const zonedCutoff = zonedWallToUtc(endYear, start.month, cutoffDay, start.hour, start.minute, start.second, timeZone);
+  const cutoffMs = zonedCutoff === null
+    ? Date.UTC(endYear, start.month - 1, cutoffDay, start.hour, start.minute, start.second)
+    : zonedCutoff;
+  return { endYear, cutoffMs };
+}
 
-  for (let year = start.year; year <= endYear; year += 1) {
+function nextRunOnce(parsed, times, thresholdMs, timeZone, horizon) {
+  const start = partsInZone(thresholdMs, timeZone);
+  const startSecondOfDay = start.hour * 3600 + start.minute * 60 + start.second;
+
+  for (let year = start.year; year <= horizon.endYear; year += 1) {
     for (const month of parsed.fields.month.values) {
       if (year === start.year && month < start.month) continue;
       const dimension = daysInMonth(year, month);
@@ -1328,15 +1381,16 @@ function nextRunOnce(parsed, thresholdMs, timeZone, policy) {
         if (!cronDateMatches(parsed, year, month, day)) continue;
         const sameStartDate = year === start.year && month === start.month && day === start.day;
         const minimumSecondOfDay = sameStartDate ? startSecondOfDay : 0;
-        const secondOfDay = firstTimeAtOrAfter(hours, minutes, seconds, minimumSecondOfDay);
-        if (secondOfDay === null) continue;
-        const hour = Math.floor(secondOfDay / 3600);
-        const minute = Math.floor((secondOfDay % 3600) / 60);
-        const second = secondOfDay % 60;
-        const timestamp = zonedWallToUtc(year, month, day, hour, minute, second, timeZone);
-        if (timestamp === null) continue;
-        if (timestamp >= cutoffMs) return null;
-        if (timestamp >= thresholdMs) return timestamp;
+        for (const secondOfDay of times) {
+          if (secondOfDay < minimumSecondOfDay) continue;
+          const hour = Math.floor(secondOfDay / 3600);
+          const minute = Math.floor((secondOfDay % 3600) / 60);
+          const second = secondOfDay % 60;
+          const timestamp = zonedWallToUtc(year, month, day, hour, minute, second, timeZone);
+          if (timestamp === null) continue;
+          if (timestamp >= horizon.cutoffMs) return null;
+          if (timestamp >= thresholdMs) return timestamp;
+        }
       }
     }
   }
@@ -1358,9 +1412,11 @@ function nextRuns(expression, count, fromDate, options) {
   if (!timeZone) throwCronCage(CODE.INVALID_TIMEZONE, 'timezone must be a valid IANA time zone name');
   const fromMs = coerceFromDate(fromDate);
   let threshold = Math.floor(fromMs / 1000) * 1000 + 1000;
+  const horizon = horizonWindow(threshold, timeZone, policy);
+  const times = timeOfDayValues(parsed);
   const output = [];
   while (output.length < count) {
-    const timestamp = nextRunOnce(parsed, threshold, timeZone, policy);
+    const timestamp = nextRunOnce(parsed, times, threshold, timeZone, horizon);
     if (timestamp === null) break;
     output.push(new Date(timestamp).toISOString());
     threshold = timestamp + 1000;
@@ -1368,23 +1424,44 @@ function nextRuns(expression, count, fromDate, options) {
   return deepFreeze(output);
 }
 
+function addTouchedWallHours(output, startWallMs, endWallMs) {
+  if (!(endWallMs > startWallMs)) return;
+  let cursor = Math.floor(startWallMs / 3600000) * 3600000;
+  while (cursor < endWallMs) {
+    output.add(new Date(cursor).getUTCHours());
+    cursor += 3600000;
+  }
+}
+
 function dstHazardApplies(parsed, timeZone, fromMs, horizonYears) {
   const canonical = canonicalTimeZone(timeZone);
   if (!canonical || canonical === 'UTC') return false;
   const end = fromMs + horizonYears * 365 * DAY_MS + 2 * DAY_MS;
-  let previous = offsetMinutesAt(fromMs, canonical);
-  let transitions = false;
+  const affectedHours = new Set();
+  let previousOffset = offsetMinutesAt(fromMs, canonical);
+  let previousTimestamp = fromMs;
   for (let timestamp = fromMs + 7 * DAY_MS; timestamp < end; timestamp += 7 * DAY_MS) {
-    const current = offsetMinutesAt(timestamp, canonical);
-    if (current !== previous) {
-      transitions = true;
-      break;
+    const currentOffset = offsetMinutesAt(timestamp, canonical);
+    if (currentOffset !== previousOffset) {
+      let low = previousTimestamp;
+      let high = timestamp;
+      while (high - low > 60000) {
+        const middle = low + Math.floor((high - low) / 2);
+        if (offsetMinutesAt(middle, canonical) === previousOffset) low = middle;
+        else high = middle;
+      }
+      const before = offsetMinutesAt(high - 60000, canonical);
+      const after = offsetMinutesAt(high + 60000, canonical);
+      const firstWall = high + before * 60000;
+      const secondWall = high + after * 60000;
+      addTouchedWallHours(affectedHours, Math.min(firstWall, secondWall), Math.max(firstWall, secondWall));
     }
-    previous = current;
+    previousOffset = currentOffset;
+    previousTimestamp = timestamp;
   }
-  if (!transitions) return false;
+  if (affectedHours.size === 0) return false;
   for (const hour of parsed.fields.hour.values) {
-    if (hour >= 1 && hour <= 3) return true;
+    if (affectedHours.has(hour)) return true;
   }
   return false;
 }

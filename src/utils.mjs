@@ -104,6 +104,32 @@ export function neutralizeTerminal(value) {
   return output;
 }
 
+export function utf8ByteLength(text) {
+  const input = String(text);
+  let bytes = 0;
+  for (let index = 0; index < input.length; index += 1) {
+    const code = input.charCodeAt(index);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xD800 && code <= 0xDBFF) {
+      const next = input.charCodeAt(index + 1);
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else if (code >= 0xDC00 && code <= 0xDFFF) {
+      bytes += 3;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 export function isValidTimeZone(timeZone) {
   if (typeof timeZone !== 'string' || timeZone.length === 0 || timeZone.length > 64) return false;
   if (!/^[A-Za-z0-9][A-Za-z0-9_+\-/]*$/.test(timeZone)) return false;

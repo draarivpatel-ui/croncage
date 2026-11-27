@@ -187,3 +187,36 @@ test('highFreq policy blocks five second cadence', () => {
   const report = auditCron('*/5 * * * * *', { policy: 'highFreq', from: '2027-01-01T00:00:00Z' });
   assert.equal(report.safe, false);
 });
+
+test('minute list wraparound across the hour boundary is measured exactly', () => {
+  const frequency = estimateFrequency('59,0 * * * *');
+  assert.equal(frequency.minIntervalSeconds, 60);
+  assert.equal(frequency.maxRunsPerHour, 2);
+});
+
+test('redundant complementary steps collapse to full minute density', () => {
+  for (const expression of ['*/1 * * * *', '0-59/1 * * * *', '0-59/2,1-59/2 * * * *']) {
+    const frequency = estimateFrequency(expression);
+    assert.equal(frequency.minIntervalSeconds, 60);
+    assert.equal(frequency.maxRunsPerHour, 60);
+    assert.equal(frequency.maxRunsPerDay, 1440);
+  }
+});
+
+test('month and year boundary fire times do not hide a one minute interval', () => {
+  const frequency = estimateFrequency('59,0 23,0 31,1 12,1 *');
+  assert.equal(frequency.minIntervalSeconds, 60);
+  assert.equal(frequency.activeDateMinGapDays, 1);
+});
+
+test('second list wraparound across the minute boundary is measured exactly', () => {
+  const frequency = estimateFrequency('59,0 * * * * *', 'highFreq');
+  assert.equal(frequency.minIntervalSeconds, 1);
+  assert.equal(frequency.maxRunsPerHour, 120);
+});
+
+test('February twenty-ninth or Monday remains reachable through Monday union semantics', () => {
+  const frequency = estimateFrequency('0 0 29 2 1');
+  assert.equal(frequency.possible, true);
+  assert.equal(frequency.activeDateMinGapDays, 1);
+});

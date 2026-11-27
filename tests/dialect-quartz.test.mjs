@@ -59,7 +59,7 @@ const quartzCases = [
   ['0 0 15W * ?', '0 0 15W * ?', 'nearestWeekday'],
   ['0 0 ? * 5#3', '0 0 ? * 5#3', 'nthWeekdayOfMonth'],
   ['0 0 ? * 5L', '0 0 ? * 5L', 'lastWeekdayOfWeek'],
-  ['0 0 ? * L', '0 0 ? * 6', 'values']
+  ['0 0 ? * L', '0 0 ? * 7', 'values']
 ];
 for (const [input, normalized, kind] of quartzCases) {
   test('rejects Quartz form by default ' + input, () => {
@@ -85,6 +85,7 @@ const invalidQuartz = [
   '0 0 ? * 5##3',
   '0 0 ? * 5LL',
   '0 0 ? * #3',
+  '0 0 ? * 0#1',
   '0 0 L,15 * ?',
   '0 0 ? * 5L,6'
 ];
@@ -99,10 +100,10 @@ const quartzNextRunCases = [
   ['0 0 LW * ?', '2027-04-01T00:00:00Z', '2027-04-30T00:00:00.000Z'],
   ['0 0 15W * ?', '2027-05-01T00:00:00Z', '2027-05-14T00:00:00.000Z'],
   ['0 0 1W * ?', '2027-05-01T00:00:00Z', '2027-05-03T00:00:00.000Z'],
-  ['0 0 ? * 5#3', '2027-01-01T00:00:00Z', '2027-01-15T00:00:00.000Z'],
-  ['0 0 ? * 5L', '2027-01-01T00:00:00Z', '2027-01-29T00:00:00.000Z'],
-  ['0 0 ? * 6#2', '2027-01-01T00:00:00Z', '2027-01-09T00:00:00.000Z'],
-  ['0 0 ? * 0#1', '2027-01-01T00:00:00Z', '2027-01-03T00:00:00.000Z']
+  ['0 0 ? * 5#3', '2027-01-01T00:00:00Z', '2027-01-21T00:00:00.000Z'],
+  ['0 0 ? * 5L', '2027-01-01T00:00:00Z', '2027-01-28T00:00:00.000Z'],
+  ['0 0 ? * 6#2', '2027-01-01T00:00:00Z', '2027-01-08T00:00:00.000Z'],
+  ['0 0 ? * 1#1', '2027-01-01T00:00:00Z', '2027-01-03T00:00:00.000Z']
 ];
 for (const [expression, from, expected] of quartzNextRunCases) {
   test('computes Quartz next run for ' + expression, () => {
@@ -184,4 +185,15 @@ test('31W skips months that never reach day 31', () => {
 
 test('Quartz modifier dialect rejects two restricted day fields', () => {
   assertCronError('CRONCAGE_QUARTZ_MODIFIER_INVALID', () => parseCron('0 0 15W * 1', { allowQuartz: true }));
+});
+
+test('Quartz numeric day-of-week uses Sunday one through Saturday seven', () => {
+  assert.deepEqual(parseCron('0 0 ? * 2', { allowQuartz: true }).fields.dayOfWeek.values, [1]);
+  assert.deepEqual(parseCron('0 0 ? * 2-6', { allowQuartz: true }).fields.dayOfWeek.values, [1, 2, 3, 4, 5]);
+  assert.equal(nextRuns('0 0 ? * 2', 1, '2027-01-01T00:00:00Z', { allowQuartz: true })[0], '2027-01-04T00:00:00.000Z');
+  assert.equal(nextRuns('0 0 ? * 6#3', 1, '2027-01-01T00:00:00Z', { allowQuartz: true })[0], '2027-01-15T00:00:00.000Z');
+});
+
+test('Quartz named weekday canonical form uses Quartz numbering', () => {
+  assert.equal(normalizeCron('0 0 ? * FRI#3', { allowQuartz: true }), '0 0 ? * 6#3');
 });

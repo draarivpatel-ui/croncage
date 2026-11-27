@@ -11,7 +11,7 @@ The library validates more than syntax. It rejects crontab command and environme
 - Native ESM and generated CommonJS with matching behavior
 - Complete TypeScript declarations
 - Linear hand-written parser with no backtracking expression parser
-- Strict input budgets for expression length, field length, list size, next-run count, and findings
+- Strict UTF-8 byte input budgets for expression length and field length, plus list size, next-run count, and findings budgets
 - Deeply frozen policies, parsed expressions, frequency results, and audit reports
 - Prototype-pollution-safe option handling with own-key validation
 - Gregorian-calendar exact frequency analysis over a full 400-year cycle
@@ -70,7 +70,7 @@ const { auditCron } = require('croncage');
 
 Parses and returns a deeply frozen structured representation. Five fields are interpreted as minute, hour, day of month, month, and day of week. Six fields are interpreted as second, minute, hour, day of month, month, and day of week, and are accepted only when seconds are enabled.
 
-Supported syntax includes wildcards, numbers, ranges, steps, lists, `JAN` through `DEC`, `SUN` through `SAT`, and the standard macros `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight`, and `@hourly`. Both `0` and `7` mean Sunday. The optional Quartz forms `?`, `L`, `W`, and `#` are rejected unless Quartz is explicitly enabled.
+Supported syntax includes wildcards, numbers, ranges, steps, lists, `JAN` through `DEC`, `SUN` through `SAT`, and the standard macros `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight`, and `@hourly`. In Vixie expressions both `0` and `7` mean Sunday. The optional Quartz forms `?`, `L`, `W`, and `#` are rejected unless Quartz is explicitly enabled. When a Quartz marker is present, numeric day-of-week values use Quartz numbering with Sunday as `1` and Saturday as `7`; weekday names remain unambiguous. The Quartz support is a strict five-field or six-field subset and does not add a year field.
 
 `parseCron` throws `CronCageError` for invalid input. The error carries a stable `code` plus optional `field`, `offset`, and `detail` properties.
 
@@ -108,7 +108,7 @@ Impossible expressions return zero run rates and `minIntervalSeconds: null`. Day
 
 ### `nextRuns(expression, count, fromDate, options)`
 
-Returns up to `count` ISO 8601 UTC timestamps strictly after `fromDate`. The search is bounded by `horizonYears`. If no fire time exists in the horizon, the returned array is shorter than requested or empty. It never loops forever on expressions such as `0 0 31 2 *`.
+Returns up to `count` ISO 8601 UTC timestamps strictly after `fromDate`. The complete result window is bounded once from `fromDate` by `horizonYears`, so the horizon does not reset after each returned fire time. If no fire time exists in the horizon, the returned array is shorter than requested or empty. It never loops forever on expressions such as `0 0 31 2 *`.
 
 UTC is the default zone. A valid IANA zone can be configured with `timezone`. In a zoned schedule, cron fields are interpreted as local wall-clock fields and the result is still returned as a UTC ISO timestamp. Nonexistent local times are skipped. For ambiguous repeated local times, the first UTC occurrence is selected and the DST advisory should be treated as an operational warning.
 
