@@ -2,7 +2,7 @@ import { CODE, CronCageError, CRONCAGE_SEVERITY, throwCronCage } from './errors.
 import { suggestJitteredCron } from './jitter.mjs';
 import { parseCron } from './parser.mjs';
 import { policyPublicShape, resolvePolicy } from './policy.mjs';
-import { coerceFromDate, dstHazardApplies, estimateFrequency, nextRuns } from './schedule.mjs';
+import { coerceFromDate, dstHazardApplies, estimateFrequencyForAudit, nextRuns } from './schedule.mjs';
 import { canonicalTimeZone, deepFreeze, isObjectLike, makeFinding, pushFinding, summarizeFindings } from './utils.mjs';
 
 export const CRONCAGE_VERSION = '1.0.0';
@@ -61,13 +61,13 @@ function addPolicyAndScheduleFindings(expression, parsed, policy, fromMs, findin
       { detail: { schedulable: false } }
     ), policy.maxFindings, state);
     return {
-      frequency: estimateFrequency(expression, policy),
+      frequency: estimateFrequencyForAudit(expression, policy),
       nextRun: null,
       firstRuns: []
     };
   }
 
-  const frequency = estimateFrequency(expression, policy);
+  const frequency = estimateFrequencyForAudit(expression, policy, fromMs);
   let firstRuns = [];
   try {
     firstRuns = nextRuns(expression, 1, fromMs, policy);

@@ -199,3 +199,50 @@ test('horizon bounds the complete nextRuns window rather than resetting per run'
   ]);
   assert.equal(nextRuns('0 0 1 * *', 20, '2027-01-01T00:00:00Z', { horizonYears: 1 }).length <= 12, true);
 });
+
+test('leap-year calendar anniversary horizon includes March 1 after a leap day', () => {
+  assert.deepEqual(nextRuns('0 12 1 3 *', 1, '2023-03-01T12:00:00.001Z', { horizonYears: 1, timezone: 'UTC' }), [
+    '2024-03-01T12:00:00.000Z'
+  ]);
+});
+
+test('positive extreme Date boundary stays valid and zoned scans never throw', () => {
+  const maxTimestamp = 8640000000000000;
+  assert.deepEqual(nextRuns('0 0 * * *', 1, maxTimestamp - 1000, { timezone: 'UTC' }), [
+    '+275760-09-13T00:00:00.000Z'
+  ]);
+  assert.doesNotThrow(() => nextRuns('0 0 * * *', 2, maxTimestamp - 1000, { timezone: 'America/New_York' }));
+  assert.doesNotThrow(() => nextRuns('0 0 * * *', 1, maxTimestamp, { timezone: 'America/New_York' }));
+});
+
+test('negative extreme Date boundary zoned scans never throw', () => {
+  const minTimestamp = -8640000000000000;
+  assert.doesNotThrow(() => nextRuns('0 0 * * *', 1, minTimestamp, { timezone: 'America/New_York' }));
+  assert.doesNotThrow(() => nextRuns('0 0 * * *', 1, minTimestamp + 999.5, { timezone: 'America/New_York' }));
+});
+
+test('dense seasonal scan near the positive Date boundary stays bounded', () => {
+  const maxTimestamp = 8640000000000000;
+  const originalFormatToParts = Intl.DateTimeFormat.prototype.formatToParts;
+  let timezoneConversions = 0;
+  Intl.DateTimeFormat.prototype.formatToParts = function patchedFormatToParts(...args) {
+    timezoneConversions += 1;
+    assert.ok(timezoneConversions <= 32, 'dense seasonal boundary scan performed unbounded timezone conversions');
+    return Reflect.apply(originalFormatToParts, this, args);
+  };
+  const started = performance.now();
+  let runs;
+  try {
+    runs = nextRuns('* * * * 1-3 *', 1, maxTimestamp - 3600000, {
+      policy: 'highFreq',
+      horizonYears: 20,
+      timezone: 'America/New_York'
+    });
+  } finally {
+    Intl.DateTimeFormat.prototype.formatToParts = originalFormatToParts;
+  }
+  const elapsed = performance.now() - started;
+  assert.deepEqual(runs, []);
+  assert.ok(timezoneConversions <= 32, 'dense seasonal boundary scan used ' + timezoneConversions + ' timezone conversions');
+  assert.ok(elapsed < 1000, 'dense seasonal boundary scan took ' + elapsed + 'ms');
+});

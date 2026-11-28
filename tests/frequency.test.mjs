@@ -2,6 +2,39 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { auditCron, estimateFrequency, isSafeCron } from '../src/index.mjs';
 
+function withCountedDateTimeFormats(callback, maximumConstructions) {
+  const RealDateTimeFormat = Intl.DateTimeFormat;
+  let constructions = 0;
+  class CountedDateTimeFormat extends RealDateTimeFormat {
+    constructor(...args) {
+      constructions += 1;
+      if (constructions > maximumConstructions) throw new Error('unbounded Intl.DateTimeFormat construction');
+      super(...args);
+    }
+  }
+  Intl.DateTimeFormat = CountedDateTimeFormat;
+  try {
+    return { result: callback(), constructions };
+  } finally {
+    Intl.DateTimeFormat = RealDateTimeFormat;
+  }
+}
+
+function withCountedFormatToParts(callback, maximumCalls) {
+  const original = Intl.DateTimeFormat.prototype.formatToParts;
+  let calls = 0;
+  Intl.DateTimeFormat.prototype.formatToParts = function countedFormatToParts(...args) {
+    calls += 1;
+    if (calls > maximumCalls) throw new Error('unbounded timezone formatting scan');
+    return original.apply(this, args);
+  };
+  try {
+    return { result: callback(), calls };
+  } finally {
+    Intl.DateTimeFormat.prototype.formatToParts = original;
+  }
+}
+
 const fixedCases = [
   ['* * * * *', 60, 60, 1440, 1440],
   ['*/5 * * * *', 300, 12, 288, 288],
@@ -194,6 +227,46 @@ test('minute list wraparound across the hour boundary is measured exactly', () =
   assert.equal(frequency.maxRunsPerHour, 2);
 });
 
+test('DST frequency policy uses real UTC instants across spring forward', () => {
+  const report = auditCron('0,59 1,3 * * *', {
+    timezone: 'America/New_York',
+    from: '2026-03-08T00:00:00Z',
+    maxRunsPerHour: 2,
+    minIntervalSeconds: 300
+  });
+  assert.equal(report.safe, false);
+  assert.equal(report.frequency.minIntervalSeconds, 60);
+  assert.equal(report.findings.some((finding) => finding.code === 'CRONCAGE_FREQUENCY_TOO_HIGH'), true);
+});
+
+test('DST rolling-hour density uses real UTC instants across a sub-hour transition', () => {
+  const counted = withCountedDateTimeFormats(() => auditCron('30,59 1,2 * * *', {
+    timezone: 'Australia/Lord_Howe',
+    from: '2026-10-03T00:00:00Z',
+    maxRunsPerHour: 3,
+    minIntervalSeconds: 60
+  }), 256);
+  const report = counted.result;
+  assert.equal(report.safe, false);
+  assert.equal(report.frequency.minIntervalSeconds, 60);
+  assert.equal(report.frequency.maxRunsPerHour, 4);
+  assert.equal(report.findings.some((finding) => finding.code === 'CRONCAGE_TOO_MANY_RUNS_PER_HOUR'), true);
+  assert.ok(counted.constructions <= 256);
+});
+
+test('dense seconds schedules keep DST frequency scans bounded', () => {
+  const started = performance.now();
+  const counted = withCountedDateTimeFormats(() => estimateFrequency('* * * * * *', {
+    policy: 'highFreq',
+    timezone: 'America/New_York'
+  }, Date.parse('2026-01-01T00:00:00Z')), 256);
+  const elapsed = performance.now() - started;
+  assert.equal(counted.result.minIntervalSeconds, 1);
+  assert.equal(counted.result.maxRunsPerHour, 3600);
+  assert.ok(counted.constructions <= 256);
+  assert.ok(elapsed < 500, 'dense DST scan took ' + elapsed + 'ms');
+});
+
 test('redundant complementary steps collapse to full minute density', () => {
   for (const expression of ['*/1 * * * *', '0-59/1 * * * *', '0-59/2,1-59/2 * * * *']) {
     const frequency = estimateFrequency(expression);
@@ -219,4 +292,50 @@ test('February twenty-ninth or Monday remains reachable through Monday union sem
   const frequency = estimateFrequency('0 0 29 2 1');
   assert.equal(frequency.possible, true);
   assert.equal(frequency.activeDateMinGapDays, 1);
+});
+
+test('BCE frequency scans stay inside the configured epoch horizon', () => {
+  const counted = withCountedFormatToParts(() => estimateFrequency('0 0 * * *', {
+    timezone: 'America/New_York',
+    horizonYears: 8
+  }, Date.parse('-010000-01-01T00:00:00Z')), 40000);
+  assert.equal(counted.result.possible, true);
+  assert.equal(counted.result.minIntervalSeconds, 86400);
+  assert.equal(counted.result.maxRunsPerHour, 1);
+  assert.ok(counted.calls <= 40000);
+});
+
+test('sub-minute timezone shifts keep second precision in frequency analysis', () => {
+  const frequency = estimateFrequency('59 * * * * *', {
+    policy: 'highFreq',
+    timezone: 'Africa/Monrovia'
+  }, Date.parse('1972-01-06T00:00:00Z'));
+  assert.equal(frequency.minIntervalSeconds, 30);
+  assert.equal(frequency.maxRunsPerHour, 61);
+});
+
+test('hourly cap trips do not hide exact transition interval findings', () => {
+  const report = auditCron('0,59 1,3 * * *', {
+    timezone: 'America/New_York',
+    from: '2026-03-08T00:00:00Z',
+    maxRunsPerHour: 1,
+    minIntervalSeconds: 300
+  });
+  assert.equal(report.safe, false);
+  assert.equal(report.frequency.minIntervalSeconds, 60);
+  assert.equal(report.frequency.maxRunsPerHour, 2);
+  assert.equal(report.findings.some((finding) => finding.code === 'CRONCAGE_FREQUENCY_TOO_HIGH'), true);
+  assert.equal(report.findings.some((finding) => finding.code === 'CRONCAGE_TOO_MANY_RUNS_PER_HOUR'), true);
+});
+
+test('audit at the positive extreme Date boundary never throws in the DST probe', () => {
+  const maxTimestamp = 8640000000000000;
+  assert.doesNotThrow(() => auditCron('0 0 * * *', {
+    timezone: 'America/New_York',
+    from: maxTimestamp - 1000
+  }));
+  assert.doesNotThrow(() => auditCron('0 0 * * *', {
+    timezone: 'America/New_York',
+    from: maxTimestamp
+  }));
 });
